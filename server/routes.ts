@@ -4,14 +4,25 @@ import express from "express";
 import multer from "multer";
 import path from "path";
 import fs from "fs";
+import { body, validationResult } from "express-validator";
 import { storage } from "./storage";
+import { AuthService } from "./services/auth";
 import {
   insertProjectSchema,
   insertDefectSchema,
   insertCommentSchema,
   insertActivityLogSchema,
+  insertUserSchema,
 } from "@shared/schema";
 import type { User } from "@shared/schema";
+import { 
+  requireAuth, 
+  requireRole, 
+  canEditDefect, 
+  canCreateDefect, 
+  canManageUsers 
+} from "./middleware/auth";
+import { authRateLimit } from "./middleware/security";
 
 const uploadsDir = path.join(process.cwd(), "uploads");
 if (!fs.existsSync(uploadsDir)) {
@@ -33,45 +44,194 @@ const upload = multer({
   },
 });
 
-// Создаем фиктивного пользователя для демонстрации
-const mockUser: User = {
-  id: "mock-user-id",
-  username: "demo",
-  fullName: "Демо пользователь",
-  role: "engineer",
-  password: "",
-  createdAt: new Date(),
-};
-
 export async function registerRoutes(app: Express): Promise<Server> {
   app.use("/uploads", express.static(uploadsDir));
 
-  // Простые заглушки для аутентификации
-  app.post("/api/auth/register", (req, res) => {
-    res.json({ message: "Регистрация отключена в демо-режиме" });
-  });
+  // Валидация для регистрации
+  const registerValidation = [
+    body('username')
+      .isLength({ min: 3, max: 50 })
+      .withMessage('Имя пользователя должно быть от 3 до 50 символов')
+      .matches(/^[a-zA-Z0-9_]+$/)
+      .withMessage('Имя пользователя может содержать только буквы, цифры и подчеркивания'),
+    body('password')
+      .isLength({ min: 8 })
+      .withMessage('Пароль должен содержать минимум 8 символов')
+      .matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/)
+      .withMessage('Пароль должен содержать минимум одну строчную букву, одну заглавную букву и одну цифру'),
+    body('fullName')
+      .isLength({ min: 2, max: 100 })
+      .withMessage('Полное имя должно быть от 2 до 100 символов'),
+    body('role')
+      .optional()
+      .isIn(['admin', 'manager', 'engineer', 'observer'])
+      .withMessage('Неверная роль пользователя'),
+  ];
 
-  app.post("/api/auth/login", (req, res) => {
-    const { password, ...userWithoutPassword } = mockUser;
-    res.json(userWithoutPassword);
-  });
+  // Валидация для входа
+  const loginValidation = [
+    body('username')
+      .notEmpty()
+      .withMessage('Имя пользователя обязательно'),
+    body('password')
+      .notEmpty()
+      .withMessage('Пароль обязателен'),
+  ];
 
-  app.post("/api/auth/logout", (req, res) => {
-    res.json({ message: "Успешный выход" });
-  });
-
-  app.get("/api/auth/me", (req, res) => {
-    const { password, ...userWithoutPassword } = mockUser;
-    res.json(userWithoutPassword);
-  });
-
-  app.get("/api/users", async (req, res) => {
+  // Регистрация пользователя
+  app.post("/api/auth/register", authRateLimit, registerValidation, async (req, res) => {
     try {
-      const users = await storage.getAllUsers();
-      const usersWithoutPasswords = users.map(({ password, ...user }) => user);
-      res.json(usersWithoutPasswords);
+      const errors = validationResult(req);
+      if (!errors.isEmpty()) {
+        return res.status(400).json({ 
+          error: "Ошибка валидации", 
+          details: errors.array() 
+        });
+      }
+
+      const { username, password, fullName, role = 'engineer' } = req.body;
+      
+      const user = await AuthService.register({
+        username,
+        password,
+        fullName,
+        role,
+      });
+
+      res.status(201).json({ 
+        message: "Пользователь успешно зарегистрирован",
+        user 
+      });
+    } catch (error) {
+      res.status(400).json({ 
+        error: error instanceof Error ? error.message : "Ошибка регистрации" 
+      });
+    }
+  });
+
+  // Вход в систему
+  app.post("/api/auth/login", authRateLimit, loginValidation, async (req, res) => {
+    try {
+      const errors = validationResult(req);
+      if (!errors.isEmpty()) {
+        return res.status(400).json({ 
+          error: "Ошибка валидации", 
+          details: errors.array() 
+        });
+      }
+
+      const { username, password } = req.body;
+      
+      const user = await AuthService.authenticate(username, password);
+      if (!user) {
+        return res.status(401).json({ error: "Неверное имя пользователя или пароль" });
+      }
+
+      // Сохраняем пользователя в сессии
+      req.session.user = user;
+
+      res.json({ 
+        message: "Успешный вход в систему",
+        user 
+      });
+    } catch (error) {
+      res.status(500).json({ error: "Ошибка входа в систему" });
+    }
+  });
+
+  // Выход из системы
+  app.post("/api/auth/logout", (req, res) => {
+    req.session.destroy((err) => {
+      if (err) {
+        return res.status(500).json({ error: "Ошибка выхода из системы" });
+      }
+      res.clearCookie('defect-tracker-session');
+      res.json({ message: "Успешный выход из системы" });
+    });
+  });
+
+  // Получение текущего пользователя
+  app.get("/api/auth/me", requireAuth, (req, res) => {
+    res.json(req.user);
+  });
+
+  // Проверка, нужен ли первый администратор
+  app.get("/api/auth/setup-required", async (req, res) => {
+    try {
+      const isFirstUser = await AuthService.isFirstUser();
+      res.json({ setupRequired: isFirstUser });
+    } catch (error) {
+      res.status(500).json({ error: "Ошибка проверки настройки" });
+    }
+  });
+
+  // Создание первого администратора
+  app.post("/api/auth/setup", authRateLimit, registerValidation, async (req, res) => {
+    try {
+      const errors = validationResult(req);
+      if (!errors.isEmpty()) {
+        return res.status(400).json({ 
+          error: "Ошибка валидации", 
+          details: errors.array() 
+        });
+      }
+
+      const { username, password, fullName } = req.body;
+      
+      const user = await AuthService.createFirstAdmin(username, password, fullName);
+      
+      // Автоматически входим в систему
+      req.session.user = user;
+
+      res.status(201).json({ 
+        message: "Первый администратор создан",
+        user 
+      });
+    } catch (error) {
+      res.status(400).json({ 
+        error: error instanceof Error ? error.message : "Ошибка создания администратора" 
+      });
+    }
+  });
+
+  // Управление пользователями (только для админов)
+  app.get("/api/users", requireAuth, canManageUsers, async (req, res) => {
+    try {
+      const users = await AuthService.getAllUsers();
+      res.json(users);
     } catch (error) {
       res.status(500).json({ error: "Ошибка получения пользователей" });
+    }
+  });
+
+  // Обновление роли пользователя
+  app.patch("/api/users/:id/role", requireAuth, canManageUsers, [
+    body('role')
+      .isIn(['admin', 'manager', 'engineer', 'observer'])
+      .withMessage('Неверная роль пользователя'),
+  ], async (req, res) => {
+    try {
+      const errors = validationResult(req);
+      if (!errors.isEmpty()) {
+        return res.status(400).json({ 
+          error: "Ошибка валидации", 
+          details: errors.array() 
+        });
+      }
+
+      const { role } = req.body;
+      const user = await AuthService.updateUserRole(req.params.id, role);
+      
+      if (!user) {
+        return res.status(404).json({ error: "Пользователь не найден" });
+      }
+
+      res.json({ 
+        message: "Роль пользователя обновлена",
+        user 
+      });
+    } catch (error) {
+      res.status(500).json({ error: "Ошибка обновления роли пользователя" });
     }
   });
 
@@ -96,7 +256,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/projects", async (req, res) => {
+  app.post("/api/projects", requireAuth, requireRole('admin', 'manager'), async (req, res) => {
     try {
       const data = insertProjectSchema.parse(req.body);
       const project = await storage.createProject(data);
@@ -106,7 +266,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.patch("/api/projects/:id", async (req, res) => {
+  app.patch("/api/projects/:id", requireAuth, requireRole('admin', 'manager'), async (req, res) => {
     try {
       const data = insertProjectSchema.partial().parse(req.body);
       const project = await storage.updateProject(req.params.id, data);
@@ -119,7 +279,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.delete("/api/projects/:id", async (req, res) => {
+  app.delete("/api/projects/:id", requireAuth, requireRole('admin'), async (req, res) => {
     try {
       await storage.deleteProject(req.params.id);
       res.json({ message: "Проект удален" });
@@ -165,17 +325,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/defects", async (req, res) => {
+  app.post("/api/defects", requireAuth, canCreateDefect, async (req, res) => {
     try {
       const data = insertDefectSchema.parse(req.body);
       const defect = await storage.createDefect({
         ...data,
-        createdById: mockUser.id,
+        createdById: req.user!.id,
       });
 
       await storage.createActivityLog({
         defectId: defect.id,
-        userId: mockUser.id,
+        userId: req.user!.id,
         action: "created",
         newValue: "Дефект создан",
       });
@@ -186,7 +346,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.patch("/api/defects/:id", async (req, res) => {
+  app.patch("/api/defects/:id", requireAuth, canEditDefect, async (req, res) => {
     try {
       const data = insertDefectSchema.partial().parse(req.body);
       
@@ -195,12 +355,18 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(404).json({ error: "Дефект не найден" });
       }
 
+      // Проверяем, может ли пользователь редактировать этот дефект
+      const user = req.user!;
+      if (user.role === 'engineer' && oldDefect.assigneeId !== user.id) {
+        return res.status(403).json({ error: "Вы можете редактировать только назначенные вам дефекты" });
+      }
+
       const defect = await storage.updateDefect(req.params.id, data);
 
       if (data.status && data.status !== oldDefect.status) {
         await storage.createActivityLog({
           defectId: defect!.id,
-          userId: mockUser.id,
+          userId: user.id,
           action: "status_changed",
           previousValue: oldDefect.status,
           newValue: data.status,
@@ -213,7 +379,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.delete("/api/defects/:id", async (req, res) => {
+  app.delete("/api/defects/:id", requireAuth, requireRole('admin', 'manager'), async (req, res) => {
     try {
       await storage.deleteDefect(req.params.id);
       res.json({ message: "Дефект удален" });
@@ -231,14 +397,13 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/defects/:id/comments", async (req, res) => {
+  app.post("/api/defects/:id/comments", requireAuth, async (req, res) => {
     try {
-      const user = mockUser;
       const { content } = req.body;
       
       const comment = await storage.createComment({
         defectId: req.params.id,
-        userId: user.id,
+        userId: req.user!.id,
         content,
       });
 
@@ -257,20 +422,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.post("/api/defects/:id/attachments", upload.single("file"), async (req, res) => {
+  app.post("/api/defects/:id/attachments", requireAuth, upload.single("file"), async (req, res) => {
     try {
       if (!req.file) {
         return res.status(400).json({ error: "Файл не загружен" });
       }
 
-      const user = mockUser;
       const attachment = await storage.createAttachment({
         defectId: req.params.id,
         filename: req.file.originalname,
         filepath: req.file.filename,
         mimetype: req.file.mimetype,
         size: req.file.size,
-        uploadedById: user.id,
+        uploadedById: req.user!.id,
       });
 
       res.json(attachment);
@@ -288,7 +452,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/stats", async (req, res) => {
+  app.get("/api/stats", requireAuth, async (req, res) => {
     try {
       const stats = await storage.getDefectStats();
       res.json(stats);
@@ -297,7 +461,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  app.get("/api/reports/export", async (req, res) => {
+  app.get("/api/reports/export", requireAuth, requireRole('admin', 'manager'), async (req, res) => {
     try {
       const defects = await storage.getAllDefects();
       

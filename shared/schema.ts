@@ -3,7 +3,7 @@ import { pgTable, text, varchar, timestamp, integer } from "drizzle-orm/pg-core"
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod";
 
-export const userRoleEnum = ["manager", "engineer", "observer"] as const;
+export const userRoleEnum = ["admin", "manager", "engineer", "observer"] as const;
 export type UserRole = typeof userRoleEnum[number];
 
 export const users = pgTable("users", {

@@ -1,10 +1,40 @@
+import dotenv from "dotenv";
+import path from "path";
+
+// Загружаем переменные окружения
+dotenv.config({ path: path.join(process.cwd(), '.env') });
+
 import express, { type Request, Response, NextFunction } from "express";
+import session from "express-session";
 import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
+import { securityHeaders, generalRateLimit, csrfProtection, sanitizeInput } from "./middleware/security";
 
 const app = express();
-app.use(express.json());
-app.use(express.urlencoded({ extended: false }));
+
+// Безопасность
+app.use(securityHeaders);
+// app.use(generalRateLimit); // Временно отключаем для диагностики
+// app.use(csrfProtection); // Временно отключаем для диагностики
+app.use(sanitizeInput);
+
+// Парсинг JSON
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: false, limit: '10mb' }));
+
+// Настройка сессий
+app.use(session({
+  secret: process.env.SESSION_SECRET || 'your-secret-key-change-in-production',
+  resave: false,
+  saveUninitialized: false,
+  cookie: {
+    secure: process.env.NODE_ENV === 'production', // HTTPS в продакшене
+    httpOnly: true, // Защита от XSS
+    maxAge: 24 * 60 * 60 * 1000, // 24 часа
+    sameSite: 'strict', // Защита от CSRF
+  },
+  name: 'defect-tracker-session', // Изменяем имя cookie для безопасности
+}));
 
 app.use((req, res, next) => {
   const start = Date.now();
