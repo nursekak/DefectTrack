@@ -6,12 +6,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { Building2 } from "lucide-react";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Building2, Shield } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 
 export default function Login() {
   const [, setLocation] = useLocation();
-  const { login, register } = useAuth();
+  const { login, register, setup, setupRequired } = useAuth();
   const { toast } = useToast();
   
   const [loginUsername, setLoginUsername] = useState("");
@@ -21,7 +22,13 @@ export default function Login() {
   const [regUsername, setRegUsername] = useState("");
   const [regPassword, setRegPassword] = useState("");
   const [regFullName, setRegFullName] = useState("");
+  const [regRole, setRegRole] = useState("engineer");
   const [isRegistering, setIsRegistering] = useState(false);
+
+  const [setupUsername, setSetupUsername] = useState("");
+  const [setupPassword, setSetupPassword] = useState("");
+  const [setupFullName, setSetupFullName] = useState("");
+  const [isSettingUp, setIsSettingUp] = useState(false);
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -48,7 +55,7 @@ export default function Login() {
     e.preventDefault();
     setIsRegistering(true);
     try {
-      await register(regUsername, regPassword, regFullName, "engineer");
+      await register(regUsername, regPassword, regFullName, regRole);
       toast({
         title: "Регистрация успешна",
         description: "Ваш аккаунт создан",
@@ -62,6 +69,27 @@ export default function Login() {
       });
     } finally {
       setIsRegistering(false);
+    }
+  };
+
+  const handleSetup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setIsSettingUp(true);
+    try {
+      await setup(setupUsername, setupPassword, setupFullName);
+      toast({
+        title: "Настройка завершена",
+        description: "Первый администратор создан",
+      });
+      setLocation("/");
+    } catch (error) {
+      toast({
+        title: "Ошибка настройки",
+        description: error instanceof Error ? error.message : "Не удалось создать администратора",
+        variant: "destructive",
+      });
+    } finally {
+      setIsSettingUp(false);
     }
   };
 
@@ -82,10 +110,19 @@ export default function Login() {
           </div>
         </CardHeader>
 
-        <Tabs defaultValue="login" className="w-full">
-          <TabsList className="grid w-full grid-cols-2 mx-6">
-            <TabsTrigger value="login">Вход</TabsTrigger>
-            <TabsTrigger value="register">Регистрация</TabsTrigger>
+        <Tabs defaultValue={setupRequired ? "setup" : "login"} className="w-full">
+          <TabsList className={`grid w-full mx-6 ${setupRequired ? "grid-cols-1" : "grid-cols-2"}`}>
+            {setupRequired ? (
+              <TabsTrigger value="setup" className="flex items-center gap-2">
+                <Shield className="h-4 w-4" />
+                Настройка
+              </TabsTrigger>
+            ) : (
+              <>
+                <TabsTrigger value="login">Вход</TabsTrigger>
+                <TabsTrigger value="register">Регистрация</TabsTrigger>
+              </>
+            )}
           </TabsList>
 
           <TabsContent value="login">
@@ -119,6 +156,65 @@ export default function Login() {
               <CardFooter>
                 <Button type="submit" className="w-full" disabled={isLoggingIn} data-testid="button-login">
                   {isLoggingIn ? "Вход..." : "Войти"}
+                </Button>
+              </CardFooter>
+            </form>
+          </TabsContent>
+
+          <TabsContent value="setup">
+            <form onSubmit={handleSetup}>
+              <CardContent className="space-y-4">
+                <div className="text-center space-y-2">
+                  <div className="flex justify-center">
+                    <div className="p-2 bg-orange-100 dark:bg-orange-900/20 rounded-lg">
+                      <Shield className="h-6 w-6 text-orange-600 dark:text-orange-400" />
+                    </div>
+                  </div>
+                  <p className="text-sm text-muted-foreground">
+                    Создание первого администратора системы
+                  </p>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="setup-fullname">Полное имя</Label>
+                  <Input
+                    id="setup-fullname"
+                    type="text"
+                    placeholder="Иванов Иван Иванович"
+                    value={setupFullName}
+                    onChange={(e) => setSetupFullName(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="setup-username">Имя пользователя</Label>
+                  <Input
+                    id="setup-username"
+                    type="text"
+                    placeholder="admin"
+                    value={setupUsername}
+                    onChange={(e) => setSetupUsername(e.target.value)}
+                    required
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="setup-password">Пароль</Label>
+                  <Input
+                    id="setup-password"
+                    type="password"
+                    placeholder="Введите пароль"
+                    value={setupPassword}
+                    onChange={(e) => setSetupPassword(e.target.value)}
+                    required
+                    minLength={8}
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Минимум 8 символов, включая заглавные буквы и цифры
+                  </p>
+                </div>
+              </CardContent>
+              <CardFooter>
+                <Button type="submit" className="w-full" disabled={isSettingUp}>
+                  {isSettingUp ? "Создание..." : "Создать администратора"}
                 </Button>
               </CardFooter>
             </form>
@@ -160,11 +256,26 @@ export default function Login() {
                     value={regPassword}
                     onChange={(e) => setRegPassword(e.target.value)}
                     required
-                    minLength={6}
+                    minLength={8}
                     data-testid="input-reg-password"
                   />
                   <p className="text-xs text-muted-foreground">
-                    Минимум 6 символов
+                    Минимум 8 символов, включая заглавные буквы и цифры
+                  </p>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="reg-role">Роль</Label>
+                  <Select value={regRole} onValueChange={setRegRole}>
+                    <SelectTrigger>
+                      <SelectValue placeholder="Выберите роль" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="engineer">Инженер</SelectItem>
+                      <SelectItem value="observer">Наблюдатель</SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <p className="text-xs text-muted-foreground">
+                    Роль "Менеджер" может назначить только администратор
                   </p>
                 </div>
               </CardContent>
