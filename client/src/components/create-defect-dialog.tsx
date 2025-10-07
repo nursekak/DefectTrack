@@ -20,15 +20,24 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Plus } from "lucide-react";
+import { useAuth } from "@/hooks/use-auth";
 
 export function CreateDefectDialog() {
   const [open, setOpen] = useState(false);
+  const { user } = useAuth();
+
+  // Проверяем, может ли пользователь создавать дефекты
+  const canCreateDefect = user && (user.role === 'admin' || user.role === 'manager');
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     console.log("Defect created");
     setOpen(false);
   };
+
+  if (!canCreateDefect) {
+    return null; // Не показываем кнопку, если пользователь не может создавать дефекты
+  }
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
